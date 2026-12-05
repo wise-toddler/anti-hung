@@ -1,4 +1,4 @@
-import type { Engine, Register, Timer } from 'claude-code'
+import type { EngineInterface as Engine, Register, Timer } from 'claude-code'
 
 // Only turns that died because the machine could not reach the API; limits, billing and auth are left alone.
 const NETWORK_KINDS = new Set(['unknown', 'server_error'])
@@ -56,15 +56,18 @@ function check($: Engine, id: number, delay: number, onUp: () => void) {
 const compaction = { done: false }
 // A failure we may answer with "continue". The session counts as unstuck once any main-loop turn
 // answers after it (his, a peer's, a task's): then a "continue" is not sent, or dropped if already queued.
-const nudge = { failure: false, answeredSince: false, pending: false }
+// personSince: he typed after the failure (during the wait or the compaction). A queued prompt can't be
+// taken back (prompt.submit hooks run once, at submit), so then no "continue" is sent at all.
+const nudge = { failure: false, answeredSince: false, pending: false, personSince: false }
 
 function markFailure() {
   nudge.failure = true
   nudge.answeredSince = false
+  nudge.personSince = false
 }
 
 function sendContinue($: Engine) {
-  if (nudge.answeredSince) {
+  if (nudge.answeredSince || nudge.personSince) {
     nudge.failure = false
     return
   }
@@ -95,7 +98,7 @@ function compactThenContinue($: Engine, why: string) {
 // Self-update: when a newer anti-hung is installed, run /reload-plugins once the chat is idle,
 // so every open chat picks it up without anyone typing into its input box.
 const UPDATE_CHECK_MS = 5 * 60_000
-const self = { loaded: '', asked: false, stop: undefined as (() => void) | undefined }
+const self = { loaded: '', asked: false, timer: undefined as Timer | undefined }
 
 async function readJson($: Engine, path: string): Promise<{ version?: string; plugins?: Record<string, { version?: string }[]> } | undefined> {
   try {
@@ -125,8 +128,8 @@ async function checkForUpdate($: Engine) {
 
 async function startUpdateChecks($: Engine) {
   self.loaded = (await readJson($, `${$.plugin.root}/.claude-plugin/plugin.json`))?.version ?? ''
-  self.stop?.()
-  self.stop = $.clock.every(UPDATE_CHECK_MS, () => {
+  self.timer?.cancel()
+  self.timer = $.clock.every(UPDATE_CHECK_MS, () => {
     void checkForUpdate($)
   })
 }
@@ -187,6 +190,7 @@ export const register: Register = on => {
     const isPerson = !e.origin || e.origin.kind === 'composer' || e.origin.kind === 'bridge'
     const isOurs = e.origin?.kind === 'plugin' && e.origin.name === $.plugin.name
     if (isPerson && wait.id) stopWaiting($)
+    if (isPerson && nudge.failure) nudge.personSince = true
     if (isOurs && nudge.pending) {
       nudge.pending = false
       nudge.failure = false

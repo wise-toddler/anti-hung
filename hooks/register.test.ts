@@ -5,7 +5,7 @@ const OFFLINE = { error: 'server_error', last_assistant_message: "API Error: Can
 const SLEPT = { error: 'server_error', last_assistant_message: 'API Error: Your computer went to sleep mid-response. The response above may be incomplete.' } as const
 const UP = { value: { status: 404, ok: false, headers: {}, text: '' } }
 
-function setup(on: Parameters<Parameters<typeof test>[1]>[1], isOnline: () => boolean | 'hang') {
+function setup(on: Parameters<Extract<Parameters<typeof test>[1], (...args: any[]) => unknown>>[1], isOnline: () => boolean | 'hang') {
   const clock = mock.clock(on)
   const sent: string[] = []
   const compacted: boolean[] = []
@@ -73,7 +73,7 @@ test('typing while offline stops the wait', async ($, on) => {
 
   await $.classic.StopFailure(OFFLINE)
   await clock.advance(20_000)
-  await $.prompt.submit({ text: 'something else' })
+  await $.prompt.submit({ text: 'something else', origin: { kind: 'composer' }, wait: false })
   sent.length = 0
 
   online = true
@@ -94,6 +94,17 @@ test('a prompt-too-long error compacts once, then continues', async ($, on) => {
   await clock.advance(2_000)
   expect(compacted.length).toBe(1)
   expect(sent).toEqual(['continue'])
+})
+
+test('typing during the compaction means no "continue": a queued one could not be taken back', async ($, on) => {
+  const { clock, sent, compacted } = setup(on, () => true)
+
+  await $.classic.StopFailure({ error: 'invalid_request', error_details: 'prompt is too long: 1023411 tokens > 1000000 maximum' })
+  await $.prompt.submit({ text: 'switch to 3A', origin: { kind: 'composer' }, wait: false }) // he typed while it was compacting
+  sent.length = 0
+  await clock.advance(2_000)
+  expect(compacted.length).toBe(1)
+  expect(sent).toEqual([])
 })
 
 test('offline for days: keeps checking about once a minute, never more', async ($, on) => {
