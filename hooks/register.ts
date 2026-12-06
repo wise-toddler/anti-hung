@@ -56,18 +56,21 @@ function check($: Engine, id: number, delay: number, onUp: () => void) {
 const compaction = { done: false }
 // A failure we may answer with "continue". The session counts as unstuck once any main-loop turn
 // answers after it (his, a peer's, a task's): then a "continue" is not sent, or dropped if already queued.
-// personSince: he typed after the failure (during the wait or the compaction). A queued prompt can't be
-// taken back (prompt.submit hooks run once, at submit), so then no "continue" is sent at all.
-const nudge = { failure: false, answeredSince: false, pending: false, personSince: false }
+// movedOn: anything arrived after the failure (his message, a peer's, a task's) or a turn started. A queued
+// prompt can't be taken back (prompt.submit hooks run once, at submit), so then no "continue" is sent at all.
+const nudge = { failure: false, answeredSince: false, pending: false, movedOn: false }
+// A main-loop turn is running: a "continue" sent now would only queue behind it.
+const loop = { busy: false }
 
 function markFailure() {
   nudge.failure = true
   nudge.answeredSince = false
-  nudge.personSince = false
+  nudge.movedOn = false
+  loop.busy = false // the failed turn has ended, even if its turn.complete never came
 }
 
 function sendContinue($: Engine) {
-  if (nudge.answeredSince || nudge.personSince) {
+  if (nudge.answeredSince || nudge.movedOn || loop.busy) {
     nudge.failure = false
     return
   }
@@ -85,7 +88,8 @@ function compactThenContinue($: Engine, why: string) {
     void $.session.compact().then(
       () => {
         $.ui.status(undefined)
-        sendContinue($)
+        // A message queued during the compaction (his or a peer's) starts its turn right after it: wait, then decide.
+        $.clock.after(3_000, () => sendContinue($))
       },
       () => {
         $.ui.status(undefined)
@@ -171,7 +175,16 @@ export const register: Register = on => {
   // An answered main-loop turn means the session is healthy again: start the counts over.
   // "Context limit reached" (auto-compact off) is the client's own stop, not an API error: the turn
   // just ends with reason 'error', so it is recognised by how full the window is.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined) {
+      loop.busy = true
+      if (nudge.failure && !nudge.pending) nudge.movedOn = true
+    }
+    return next(e)
+  }).catch(($, e, next) => next(e))
+
   on('turn.complete', async ($, e, next) => {
+    if (e.agentId === undefined) loop.busy = false
     if (e.agentId === undefined && e.reason === 'answer') {
       nudges = 0
       compaction.done = false
@@ -190,7 +203,7 @@ export const register: Register = on => {
     const isPerson = !e.origin || e.origin.kind === 'composer' || e.origin.kind === 'bridge'
     const isOurs = e.origin?.kind === 'plugin' && e.origin.name === $.plugin.name
     if (isPerson && wait.id) stopWaiting($)
-    if (isPerson && nudge.failure) nudge.personSince = true
+    if (!isOurs && nudge.failure) nudge.movedOn = true
     if (isOurs && nudge.pending) {
       nudge.pending = false
       nudge.failure = false

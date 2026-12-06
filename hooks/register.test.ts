@@ -16,6 +16,7 @@ function setup(on: Parameters<Extract<Parameters<typeof test>[1], (...args: any[
   on('classic.StopFailure', () => ({}))
   on('ui.status', () => ({ value: undefined }))
   on('ui.toast', () => ({ value: undefined }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
   on('session.compact', () => {
     compacted.push(true)
     return { messages: [{ role: 'user', text: 'summary of the earlier conversation', toolUses: [] }] }
@@ -85,13 +86,13 @@ test('a prompt-too-long error compacts once, then continues', async ($, on) => {
   const { clock, sent, compacted } = setup(on, () => true)
 
   await $.classic.StopFailure({ error: 'invalid_request', error_details: 'prompt is too long: 1023411 tokens > 1000000 maximum' })
-  await clock.advance(2_000)
+  await clock.advance(5_000)
   expect(compacted.length).toBe(1)
   expect(sent).toEqual(['continue'])
 
   // a second one before any answered turn does not loop
   await $.classic.StopFailure({ error: 'invalid_request', error_details: 'prompt is too long: 1001000 tokens > 1000000 maximum' })
-  await clock.advance(2_000)
+  await clock.advance(5_000)
   expect(compacted.length).toBe(1)
   expect(sent).toEqual(['continue'])
 })
@@ -103,6 +104,27 @@ test('typing during the compaction means no "continue": a queued one could not b
   await $.prompt.submit({ text: 'switch to 3A', origin: { kind: 'composer' }, wait: false }) // he typed while it was compacting
   sent.length = 0
   await clock.advance(2_000)
+  expect(compacted.length).toBe(1)
+  expect(sent).toEqual([])
+})
+
+test('a peer message during the compaction means no "continue" either', async ($, on) => {
+  const { clock, sent, compacted } = setup(on, () => true)
+
+  await $.classic.StopFailure({ error: 'invalid_request', error_details: 'prompt is too long: 1023411 tokens > 1000000 maximum' })
+  await $.prompt.submit({ text: '<channel source="claude-peers">antiyoy-reader here</channel>', origin: { kind: 'peer' }, wait: false })
+  sent.length = 0
+  await clock.advance(5_000)
+  expect(compacted.length).toBe(1)
+  expect(sent).toEqual([])
+})
+
+test('a turn already running when the compaction ends means no "continue"', async ($, on) => {
+  const { clock, sent, compacted } = setup(on, () => true)
+
+  await $.classic.StopFailure({ error: 'invalid_request', error_details: 'prompt is too long: 1023411 tokens > 1000000 maximum' })
+  await $.turn.start({ text: '', turnId: 'peer-turn' })
+  await clock.advance(5_000)
   expect(compacted.length).toBe(1)
   expect(sent).toEqual([])
 })
@@ -135,12 +157,12 @@ test('"Context limit reached" (window full, turn errored) compacts once, then co
   usage.percent = 98
 
   await $.turn.complete(ERRORED_TURN)
-  await clock.advance(2_000)
+  await clock.advance(5_000)
   expect(compacted.length).toBe(1)
   expect(sent).toEqual(['continue'])
 
   await $.turn.complete({ ...ERRORED_TURN, turnId: 't2' }) // still full: no loop
-  await clock.advance(2_000)
+  await clock.advance(5_000)
   expect(compacted.length).toBe(1)
 })
 
